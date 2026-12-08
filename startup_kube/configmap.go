@@ -47,6 +47,21 @@ func ObserveConfigMap(ctx context.Context, cs *kubernetes.Clientset, namespace, 
 	return observeConfigMap(ctx, listWatcher, namespace, name, time.Second, callback)
 }
 
+// configMapObserver holds the state observeConfigMap keeps across relists.
+type configMapObserver struct {
+	listWatcher cache.ListerWatcherWithContext
+	log         *slog.Logger
+	namespace   string
+	name        string
+	callback    ConfigMapUpdate
+
+	previousValue ConfigMapValues
+
+	baseBackoff time.Duration
+	maxBackoff  time.Duration
+	backoff     time.Duration
+}
+
 func observeConfigMap(
 	ctx context.Context,
 	listWatcher cache.ListerWatcherWithContext,
@@ -54,114 +69,164 @@ func observeConfigMap(
 	baseBackoff time.Duration,
 	callback ConfigMapUpdate,
 ) error {
-	log := sl.LoggerOf(ctx)
-
-	var previousValue ConfigMapValues
-	emitIfChanged := func(values ConfigMapValues) error {
-		if reflect.DeepEqual(values, previousValue) {
-			return nil
-		}
-
-		previousValue = values
-		return callback(values)
+	o := &configMapObserver{
+		listWatcher: listWatcher,
+		log:         sl.LoggerOf(ctx),
+		namespace:   namespace,
+		name:        name,
+		callback:    callback,
+		baseBackoff: baseBackoff,
+		maxBackoff:  30 * baseBackoff,
+		backoff:     baseBackoff,
 	}
 
-	backoff := baseBackoff
-	maxBackoff := 30 * baseBackoff
-
-	sleepBackoff := func() bool {
-		t := time.NewTimer(backoff)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return false
-		case <-t.C:
-			backoff = min(backoff*2, maxBackoff)
-			return true
-		}
+	if cancelled(ctx) {
+		return nil
 	}
 
-	for attempt := 0; ; attempt++ {
-		if ctx.Err() != nil {
-			return nil
-		}
+	retryWatcher, err := o.start(ctx)
+	if err != nil {
+		return err
+	}
 
-		obj, err := listWatcher.ListWithContext(ctx, metav1.ListOptions{})
-		if err != nil {
-			if attempt == 0 {
-				return fmt.Errorf("initial list: %w", err)
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-			log.WarnContext(ctx, "Failed to relist configmap, retrying",
-				slog.String("namespace", namespace),
-				slog.String("name", name),
-				slog.Duration("backoff", backoff),
-				sl.Error(err))
-			if !sleepBackoff() {
-				return nil
-			}
-			continue
-		}
-
-		list, ok := obj.(*v1.ConfigMapList)
-		if !ok {
-			return fmt.Errorf("unexpected list object type %T", obj)
-		}
-
-		var values ConfigMapValues
-		if len(list.Items) > 0 {
-			values = configmapToValues(&list.Items[0])
-		}
-		if err := emitIfChanged(values); err != nil {
-			if attempt == 0 {
-				return fmt.Errorf("initial callback: %w", err)
-			}
-			return fmt.Errorf("run callback: %w", err)
-		}
-
-		retryWatcher, err := watch.NewRetryWatcherWithContext(ctx, list.ResourceVersion, listWatcher)
-		if err != nil {
-			if attempt == 0 {
-				return fmt.Errorf("create watcher: %w", err)
-			}
-			if ctx.Err() != nil {
-				return nil
-			}
-			log.WarnContext(ctx, "Failed to restart configmap watcher, retrying",
-				slog.String("namespace", namespace),
-				slog.String("name", name),
-				slog.Duration("backoff", backoff),
-				sl.Error(err))
-			if !sleepBackoff() {
-				return nil
-			}
-			continue
-		}
-
+	for retryWatcher != nil {
 		watchStart := time.Now()
-		sawEvent, err := consumeWatchEvents(ctx, log, retryWatcher, namespace, name, emitIfChanged)
+		sawEvent, err := consumeWatchEvents(ctx, o.log, retryWatcher, namespace, name, o.emitIfChanged)
 		if err != nil {
 			return err
 		}
 
-		if ctx.Err() != nil {
+		if cancelled(ctx) {
 			return nil
 		}
 
-		if sawEvent || time.Since(watchStart) >= maxBackoff {
-			backoff = baseBackoff
+		retryWatcher, err = o.restart(ctx, sawEvent, watchStart)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// start lists the ConfigMap, emits its value and creates the watcher. Every failure is returned.
+func (o *configMapObserver) start(ctx context.Context) (*watch.RetryWatcher, error) {
+	values, resourceVersion, err := o.list(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("initial list: %w", err)
+	}
+
+	if err := o.emitIfChanged(values); err != nil {
+		return nil, fmt.Errorf("initial callback: %w", err)
+	}
+
+	retryWatcher, err := watch.NewRetryWatcherWithContext(ctx, resourceVersion, o.listWatcher)
+	if err != nil {
+		return nil, fmt.Errorf("create watcher: %w", err)
+	}
+
+	return retryWatcher, nil
+}
+
+// restart resets the backoff when the closed watcher saw an event or ran for at least maxBackoff,
+// waits for the backoff, then relists the ConfigMap, emits a missed change and creates a new
+// watcher. List and watcher failures are retried with a growing backoff; a callback failure is
+// returned. The watcher is nil when ctx is cancelled.
+func (o *configMapObserver) restart(ctx context.Context, sawEvent bool, watchStart time.Time) (*watch.RetryWatcher, error) {
+	if sawEvent || time.Since(watchStart) >= o.maxBackoff {
+		o.backoff = o.baseBackoff
+	}
+
+	o.log.WarnContext(ctx, "ConfigMap watcher closed, relisting",
+		slog.String("namespace", o.namespace),
+		slog.String("name", o.name),
+		slog.Duration("backoff", o.backoff))
+
+	for o.sleepBackoff(ctx) {
+		values, resourceVersion, err := o.list(ctx)
+		if err != nil {
+			o.warnRetry(ctx, "Failed to relist configmap, retrying", err)
+			continue
 		}
 
-		log.WarnContext(ctx, "ConfigMap watcher closed, relisting",
-			slog.String("namespace", namespace),
-			slog.String("name", name),
-			slog.Duration("backoff", backoff))
-
-		if !sleepBackoff() {
-			return nil
+		if err := o.emitIfChanged(values); err != nil {
+			return nil, fmt.Errorf("run callback: %w", err)
 		}
+
+		retryWatcher, err := watch.NewRetryWatcherWithContext(ctx, resourceVersion, o.listWatcher)
+		if err != nil {
+			o.warnRetry(ctx, "Failed to restart configmap watcher, retrying", err)
+			continue
+		}
+
+		return retryWatcher, nil
+	}
+
+	return nil, nil
+}
+
+// list returns the ConfigMap's values (nil when it does not exist) and the list's resourceVersion.
+func (o *configMapObserver) list(ctx context.Context) (ConfigMapValues, string, error) {
+	obj, err := o.listWatcher.ListWithContext(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, "", err
+	}
+
+	list, ok := obj.(*v1.ConfigMapList)
+	if !ok {
+		return nil, "", fmt.Errorf("unexpected list object type %T", obj)
+	}
+
+	if len(list.Items) == 0 {
+		return nil, list.ResourceVersion, nil
+	}
+
+	return configmapToValues(&list.Items[0]), list.ResourceVersion, nil
+}
+
+func (o *configMapObserver) emitIfChanged(values ConfigMapValues) error {
+	if reflect.DeepEqual(values, o.previousValue) {
+		return nil
+	}
+
+	o.previousValue = values
+	return o.callback(values)
+}
+
+// sleepBackoff waits for the current backoff and doubles it up to maxBackoff. It returns false
+// when ctx is cancelled first.
+func (o *configMapObserver) sleepBackoff(ctx context.Context) bool {
+	t := time.NewTimer(o.backoff)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		o.backoff = min(o.backoff*2, o.maxBackoff)
+		return true
+	}
+}
+
+// warnRetry logs a failure that is retried after the backoff. A failure caused by the
+// cancellation of ctx is not logged, as nothing is retried after it.
+func (o *configMapObserver) warnRetry(ctx context.Context, msg string, err error) {
+	if cancelled(ctx) {
+		return
+	}
+
+	o.log.WarnContext(ctx, msg,
+		slog.String("namespace", o.namespace),
+		slog.String("name", o.name),
+		slog.Duration("backoff", o.backoff),
+		sl.Error(err))
+}
+
+func cancelled(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
 	}
 }
 
