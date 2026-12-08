@@ -42,30 +42,20 @@ lifepace only, and this repository belongs to flachnetz.
 
 Done: `git ls-remote origin refs/heads/main` prints the sha of `git rev-parse HEAD`.
 
-## 4. Main checkout on the pushed main
+## 4. Tag from the main checkout, in the user's terminal
 
-The main checkout is the first entry of `git worktree list`. It may belong to the user or another
-session, so it is only fast-forwarded, never changed otherwise:
+The main checkout is the first entry of `git worktree list`. Other sessions may work in it, so the
+workspace policy blocks `git pull` there from the session; the user runs this step. Check
+`git -C <main checkout> status -sb` first: it must show branch `main` and no changed files, else
+report what it showed and stop. Then hand the user this command (fish):
 
-```bash
-git -C <main checkout> status -sb
-git -C <main checkout> pull --ff-only
+```fish
+cd <main checkout>; and git pull --ff-only; and python3 release.py
 ```
 
-`status -sb` must show branch `main` and no changed files; anything else stops the release with
-what it showed.
+`release.py` tags the next patch version (`-v v2.11.0` for any other version; `-m <dir>/go.mod` for
+a submodule, tagged `<dir>/vX.Y.Z`) and pushes `main` and the tag together. `main` is already
+there, so only the tag is new.
 
-Done: `git -C <main checkout> rev-parse HEAD` equals the sha pushed in step 3.
-
-## 5. Tag with release.py
-
-```bash
-cd <main checkout> && python3 release.py
-```
-
-It tags the next patch version (`-v v2.11.0` for any other version; `-m <dir>/go.mod` for a
-submodule, tagged `<dir>/vX.Y.Z`) and pushes `main` and the tag together. `main` is already there,
-so only the tag is new.
-
-Done: `git ls-remote origin refs/tags/<tag>` prints the sha from step 3. Report the tag; a service
-picks the change up only after it updates its startup version.
+Done: after the user ran it, `git ls-remote origin refs/tags/<tag>` prints the sha from step 3.
+Report the tag; a service picks the change up only after it updates its startup version.
