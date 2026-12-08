@@ -10,7 +10,7 @@ from typing import Tuple
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Releases a go module")
-    parser.add_argument("-m","--mod", help="Filename of the go mod file you would like to release")
+    parser.add_argument("-m","--mod", default="go.mod", help="Filename of the go mod file you would like to release")
     parser.add_argument("-v","--version", help="Version to use")
     return parser.parse_args()
 
@@ -29,12 +29,11 @@ def main():
         print("It looks like the given file is not a go module.")
         return False
 
-    mod_path = pathlib.Path(args.mod).absolute()
+    mod_path = pathlib.Path(args.mod).resolve()
 
-    # look for the repository root
-    root = mod_path
-    while not (root / ".git").is_dir():
-        root = root.parent
+    # a worktree has a .git file instead of a .git directory, so ask git for the root
+    root = pathlib.Path(subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=str(mod_path.parent), text=True).strip()).resolve()
 
     # look for changes in the git repo
     git_status_output = subprocess.check_output(["git", "status", "--porcelain"], cwd=str(root))
