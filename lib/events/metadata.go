@@ -3,6 +3,7 @@ package events
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
@@ -26,11 +27,8 @@ func (topics *NormalizedEventTypes) MetadataOf(event Event) (*EventMetadata, err
 
 	if ev, ok := asEventType[*KafkaEvent](event); ok {
 		key = &ev.Key
-		headers = ev.Headers
+		headers = slices.Clone(ev.Headers)
 		topic = ev.Topic
-
-		// unwrap the actual event
-		event = ev.Event
 	}
 
 	if ev, ok := asEventType[*eventWithTraceContext](event); ok {

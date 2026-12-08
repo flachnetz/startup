@@ -94,6 +94,27 @@ func TestMetadataOf_ActorAndTraceContextCoexist(t *testing.T) {
 	assert.Len(t, meta.Headers, 3, "no duplicated headers")
 }
 
+// SendInTx wraps the caller's events.WithKey event, so the key wrapper sits inside the
+// actor and trace wrappers; its key and headers must not cost the outer ones.
+func TestMetadataOf_KeyedEventKeepsActorAndTraceContext(t *testing.T) {
+	ctx := actor.WithActor(context.Background(), actor.Actor{Type: actor.TypeUser, Id: "sub-1"})
+
+	event := addActorToEvent(ctx, WithKey(&testEvent{}, "key-1", EventHeader{Key: "h1", Value: "v1"}))
+	event = &eventWithTraceContext{TraceContext: map[string]string{"traceparent": "00-abc-def-01"}, Event: event}
+
+	meta, err := actorTopics(t).MetadataOf(event)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]string{
+		"h1":            "v1",
+		"traceparent":   "00-abc-def-01",
+		HeaderActorType: "user",
+		HeaderActorId:   "sub-1",
+	}, headerMap(meta.Headers))
+	assert.Equal(t, "key-1", *meta.Key)
+	assert.Equal(t, reflect.TypeFor[testEvent](), meta.Type)
+}
+
 // capturingExecer records the arguments WriteToOutbox passes to the database.
 type capturingExecer struct {
 	args []any
