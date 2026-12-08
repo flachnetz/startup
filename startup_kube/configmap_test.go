@@ -47,18 +47,16 @@ func (f *fakeListWatcher) WatchWithContext(_ context.Context, opts metav1.ListOp
 
 func configMapList(rv string, items ...v1.ConfigMap) *v1.ConfigMapList {
 	return &v1.ConfigMapList{
-		ListMeta: metav1.ListMeta{ResourceVersion: rv},
-		Items:    items,
+		ResourceVersion: rv,
+		Items:           items,
 	}
 }
 
 func configMap(rv, offset string) v1.ConfigMap {
 	return v1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            "timejump",
-			Namespace:       "default",
-			ResourceVersion: rv,
-		},
+		Name:            "timejump",
+		Namespace:       "default",
+		ResourceVersion: rv,
 		Data: map[string]string{
 			"offsetInSeconds": offset,
 		},
