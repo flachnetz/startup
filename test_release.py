@@ -70,7 +70,6 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotEqual(head, self.remote_ref("refs/tags/v1.0.0"))
 
     def test_releases_from_a_git_worktree(self) -> None:
-        # a worktree has a .git file, not a .git directory
         worktree = self.tmp / "worktree"
         git(self.work, "worktree", "add", "-q", "-b", "wt/release", str(worktree), "origin/main")
         git(worktree, "commit", "-q", "--allow-empty", "-m", "two")
