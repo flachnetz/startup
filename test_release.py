@@ -69,6 +69,19 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(head, self.remote_ref("refs/heads/main"))
         self.assertNotEqual(head, self.remote_ref("refs/tags/v1.0.0"))
 
+    def test_releases_from_a_git_worktree(self) -> None:
+        # a worktree has a .git file, not a .git directory
+        worktree = self.tmp / "worktree"
+        git(self.work, "worktree", "add", "-q", "-b", "wt/release", str(worktree), "origin/main")
+        git(worktree, "commit", "-q", "--allow-empty", "-m", "two")
+
+        with mock.patch.object(sys, "argv", ["release.py", "-m", str(worktree / "go.mod")]):
+            self.assertTrue(release.main())
+
+        head = git(worktree, "rev-parse", "HEAD")
+        self.assertEqual(head, self.remote_ref("refs/tags/v1.0.1"))
+        self.assertEqual(head, self.remote_ref("refs/heads/main"))
+
     def test_refuses_a_head_behind_origin_main(self) -> None:
         git(self.seed, "commit", "-q", "--allow-empty", "-m", "two")
         git(self.seed, "push", "-q", str(self.remote), "main")
