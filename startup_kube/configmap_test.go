@@ -72,6 +72,28 @@ func goneStatus() *metav1.Status {
 	}
 }
 
+func TestResetBackoffIfHealthy(t *testing.T) {
+	cases := []struct {
+		name          string
+		sawEvent      bool
+		watchDuration time.Duration
+		want          time.Duration
+	}{
+		{"watch saw an event", true, 0, time.Second},
+		{"watch stayed open for maxBackoff", false, 30 * time.Second, time.Second},
+		{"watch closed early without an event", false, 29 * time.Second, 30 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o := &configMapObserver{baseBackoff: time.Second, maxBackoff: 30 * time.Second, backoff: 30 * time.Second}
+			o.resetBackoffIfHealthy(tc.sawEvent, tc.watchDuration)
+			if o.backoff != tc.want {
+				t.Fatalf("backoff = %v, want %v", o.backoff, tc.want)
+			}
+		})
+	}
+}
+
 func TestObserveConfigMapRecoversFrom410Gone(t *testing.T) {
 	w1 := apiWatch.NewFake()
 	w2 := apiWatch.NewFake()

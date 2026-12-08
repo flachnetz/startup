@@ -99,7 +99,8 @@ func observeConfigMap(
 			return nil
 		}
 
-		retryWatcher, err = o.restartUnlessCancelled(ctx, sawEvent, watchStart)
+		o.resetBackoffIfHealthy(sawEvent, time.Since(watchStart))
+		retryWatcher, err = o.relistAndRewatch(ctx)
 		if err != nil {
 			return err
 		}
@@ -126,11 +127,13 @@ func (o *configMapObserver) start(ctx context.Context) (*watch.RetryWatcher, err
 	return retryWatcher, nil
 }
 
-func (o *configMapObserver) restartUnlessCancelled(ctx context.Context, sawEvent bool, watchStart time.Time) (*watch.RetryWatcher, error) {
-	if sawEvent || time.Since(watchStart) >= o.maxBackoff {
+func (o *configMapObserver) resetBackoffIfHealthy(sawEvent bool, watchDuration time.Duration) {
+	if sawEvent || watchDuration >= o.maxBackoff {
 		o.backoff = o.baseBackoff
 	}
+}
 
+func (o *configMapObserver) relistAndRewatch(ctx context.Context) (*watch.RetryWatcher, error) {
 	o.log.WarnContext(ctx, "ConfigMap watcher closed, relisting",
 		slog.String("namespace", o.namespace),
 		slog.String("name", o.name),
