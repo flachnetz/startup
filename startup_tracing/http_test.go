@@ -151,6 +151,15 @@ func TestTracingRoundTripper_SpanNamedAfterRequest(t *testing.T) {
 	assert.NotContains(t, names, "http-client")
 }
 
+// The key is logged when a response is never closed.
+func TestBodyGuard_KeyCarriesNoQueryOrUser(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "http://user:secret@host/v1/clients?api_key=secret", nil)
+
+	guard, ok := bodyGuard(req, trace.SpanFromContext(t.Context()), http.NoBody).(*readCloserWithTrace)
+	require.True(t, ok)
+	assert.Equal(t, "GET http://host/v1/clients", guard.span.key)
+}
+
 func TestTracing_ServerSpanNamedAfterRequest(t *testing.T) {
 	recorder := recordSpans(t)
 

@@ -268,7 +268,8 @@ func (rt tracingRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 }
 
 func bodyGuard(req *http.Request, span trace.Span, body io.ReadCloser) io.ReadCloser {
-	key := req.Method + " " + req.URL.String()
+	// logged when the response is never closed: a query can carry credentials
+	key := req.Method + " " + cleanUrl(req.URL)
 	guard := &readCloserWithTrace{reader: body, span: &autoCloseSpan{Span: span, key: key}}
 	runtime.SetFinalizer(guard.span, finalizeAutoCloseSpan)
 	return guard
